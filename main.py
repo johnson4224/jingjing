@@ -19,7 +19,7 @@ Config.set("graphics", "borderless", "0")
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.text import LabelBase
-from kivy.graphics import Color, Ellipse, Line, RoundedRectangle
+from kivy.graphics import Color, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -38,7 +38,6 @@ from agents.weather_agent import WeatherAgent
 from core.ask import set_ask_func
 from core.memory import SharedMemory
 from core.router import AgentRouter, EventLoop
-from map_layers import MapNode, build_demo_route, fit_to_bounds, interpolate_route, route_bounds
 
 _FONT_CANDIDATES = [
     os.path.join(os.path.dirname(__file__), "font.ttf"),
@@ -93,58 +92,6 @@ class Card(BoxLayout):
         self._rect.size = self.size
 
 
-class MapCanvas(Card):
-    def __init__(self, **kwargs):
-        kwargs.pop("size_hint_y", None)
-        kwargs.pop("height", None)
-        super().__init__(bg=(0.98, 0.98, 0.97, 1), radius=24, size_hint_y=None, height=dp(380), auto_height=False, **kwargs)
-        self.points = []
-        self.nodes = []
-        self.progress = 0.0
-        self.bind(pos=self._redraw, size=self._redraw)
-
-    def set_route(self, nodes, points):
-        self.nodes = nodes
-        self.points = points
-        self.progress = 0.0
-        self._redraw()
-
-    def set_progress(self, progress):
-        self.progress = max(0.0, min(1.0, progress))
-        self._redraw()
-
-    def _redraw(self, *_):
-        self.canvas.before.clear()
-        with self.canvas.before:
-            Color(0.98, 0.98, 0.97, 1)
-            RoundedRectangle(pos=self.pos, size=self.size, radius=[24])
-            Color(0.90, 0.89, 0.84, 1)
-            Line(rectangle=(self.x + dp(12), self.y + dp(12), self.width - dp(24), self.height - dp(24)), width=1.0)
-
-            width = self.width - dp(32)
-            height = self.height - dp(32)
-            if len(self.nodes) >= 2:
-                bounds = route_bounds(self.nodes)
-                coords = [fit_to_bounds(n.lat, n.lng, bounds, width, height, pad=dp(18)) for n in self.nodes]
-                base_x = self.x + dp(16)
-                base_y = self.y + dp(16)
-                Color(0.46, 0.52, 0.58, 1)
-                for idx in range(len(coords) - 1):
-                    a = coords[idx]
-                    b = coords[idx + 1]
-                    Line(points=[base_x + a[0], base_y + a[1], base_x + b[0], base_y + b[1]], width=2.0)
-
-                active_index = max(1, int(round(self.progress * (len(coords) - 1))))
-                active_index = min(active_index, len(coords) - 1)
-                active = coords[active_index]
-                Color(0.96, 0.74, 0.26, 1)
-                Ellipse(pos=(base_x + active[0] - dp(8), base_y + active[1] - dp(8)), size=(dp(16), dp(16)))
-
-                for idx, node in enumerate(self.nodes):
-                    px, py = coords[idx]
-                    Color(0.26, 0.28, 0.30, 1)
-                    Ellipse(pos=(base_x + px - dp(4), base_y + py - dp(4)), size=(dp(8), dp(8)))
-
 
 class FamilySecretApp(App):
     def build(self):
@@ -159,17 +106,10 @@ class FamilySecretApp(App):
         self.chain_error = None
         self._feedback_event = None
         self._feedback_result = None
-        self.route_nodes = []
-        self.route_points = []
-        self.route_progress = 0.0
-        self.route_event = None
-        self.route_step = 0
-        self.map_canvas = None
 
         self.bg = (1, 1, 1, 1)
         self.surface = (1, 0.92, 0.95, 1)
         self.surface_2 = (1, 0.90, 0.94, 1)
-        self.map_bg = (0.98, 0.98, 0.97, 1)
         self.accent = (0.96, 0.74, 0.26, 1)
         self.accent_dark = (0.45, 0.30, 0.04, 1)
         self.text = (0.10, 0.08, 0.05, 1)
@@ -205,11 +145,6 @@ class FamilySecretApp(App):
 
     def _card(self, title, subtitle=None):
         box = Card(bg=self.surface, radius=24, size_hint_y=None)
-        box.canvas.before.clear()
-        with box.canvas.before:
-            Color(*self.surface)
-            RoundedRectangle(pos=box.pos, size=box.size, radius=[24])
-        box.bind(pos=lambda *_: None, size=lambda *_: None)
         title_box = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(46), spacing=dp(2))
         title_box.add_widget(CNLabel(text=title, size_hint_y=None, height=dp(24), font_size=18, bold=True, color=self.text))
         if subtitle:
@@ -359,12 +294,7 @@ class FamilySecretApp(App):
 
     def _show_question_dialog(self, question):
         content = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(16))
-        content.canvas.before.clear()
-        with content.canvas.before:
-            Color(1, 0.82, 0.88, 1)
-            RoundedRectangle(pos=content.pos, size=content.size, radius=[18])
-        content.bind(pos=lambda *_: None, size=lambda *_: None)
-        content.add_widget(CNLabel(text=question, size_hint_y=None, height=dp(82), text_size=(dp(320), None), halign="left", valign="middle", color=(0.06, 0.05, 0.04, 1), font_size=15))
+        content.add_widget(CNLabel(text=question, size_hint_y=None, height=dp(82), text_size=(dp(320), None), halign="left", valign="middle", color=(1, 1, 1, 1), font_size=15))
         ti = CNTextInput(multiline=False, size_hint_y=None, height=dp(46))
         ti.background_normal = ""
         ti.background_active = ""
@@ -383,22 +313,25 @@ class FamilySecretApp(App):
         btn.bind(on_press=on_answer)
         content.add_widget(btn)
 
-        popup = Popup(title="补充信息", title_font="CN", title_color=(0.05, 0.04, 0.03, 1), separator_color=self.accent_dark, background_color=(1, 0.82, 0.88, 1), content=content, size_hint=(0.9, 0.52), auto_dismiss=False)
+        popup = Popup(title="补充信息", title_font="CN", title_color=(0.05, 0.04, 0.03, 1), separator_color=self.accent_dark, content=content, size_hint=(0.9, 0.52), auto_dismiss=False)
+        popup.background = ""
         popup.canvas.before.clear()
         with popup.canvas.before:
             Color(1, 0.82, 0.88, 1)
-            RoundedRectangle(pos=popup.pos, size=popup.size, radius=[18])
-        popup.bind(pos=lambda *_: None, size=lambda *_: None)
+            self._popup_rect = RoundedRectangle(pos=popup.pos, size=popup.size, radius=[18])
+        popup.bind(pos=self._sync_popup_rect, size=self._sync_popup_rect)
         popup.open()
         Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.1)
+
+    def _sync_popup_rect(self, instance, value):
+        if hasattr(self, '_popup_rect'):
+            self._popup_rect.pos = instance.pos
+            self._popup_rect.size = instance.size
 
     def _show_result(self):
         self.content.clear_widgets()
         result = self._card("规划结果", "你可以先看摘要，再决定是否重新规划")
         result.add_widget(CNLabel(text=f"执行路径：{self.chain_trace}", color=self.accent_dark, font_size=12, size_hint_y=None, height=dp(22), halign="left", valign="middle"))
-
-        map_box = self._build_map_box()
-        result.add_widget(map_box)
 
         summary_scroll = ScrollView(size_hint_y=None, height=dp(150), do_scroll_x=False)
         summary_label = CNLabel(text=self.chain_summary, size_hint_y=None, text_size=(dp(358), None), halign="left", valign="top", font_size=15, color=self.text)
@@ -416,36 +349,6 @@ class FamilySecretApp(App):
         result.add_widget(action_row)
         self.content.add_widget(result)
 
-    def _build_map_box(self):
-        box = Card(bg=self.surface, radius=24, size_hint_y=None, height=dp(460), padding=(dp(12), dp(12)))
-        box.add_widget(CNLabel(text="明日轨迹", size_hint_y=None, height=dp(22), font_size=16, bold=True, color=self.text))
-        box.add_widget(CNLabel(text="点位会沿规则引擎生成的路线连续移动；底图为简化的 OSM 风格示意", size_hint_y=None, height=dp(18), font_size=11, color=self.muted))
-
-        self.map_canvas = MapCanvas()
-        box.add_widget(self.map_canvas)
-
-        return box
-
-    def _start_route_animation(self):
-        if not self.route_points:
-            return
-        if self.route_event is not None:
-            Clock.unschedule(self.route_event)
-        self.route_step = 0
-        self.route_progress = 0.0
-        self.map_canvas.set_progress(0.0)
-        total = max(1, len(self.route_points) - 1)
-
-        def _tick(_dt):
-            self.route_step += 1
-            self.route_progress = min(1.0, self.route_step / float(total))
-            self.map_canvas.set_progress(self.route_progress)
-            if self.route_progress >= 1.0:
-                return False
-            return True
-
-        self.route_event = Clock.schedule_interval(_tick, 0.03)
-
     def _prepare_route(self):
         user_data = self._collect_input()
         self.route_nodes = build_demo_route(
@@ -455,10 +358,6 @@ class FamilySecretApp(App):
             user_data.get("inventory", ""),
         )
         self.route_points = interpolate_route(self.route_nodes, steps_per_segment=25)
-        if self.map_canvas is not None:
-            self.map_canvas.set_route(self.route_nodes, self.route_points)
-            self._start_route_animation()
-
     def _show_feedback_input(self):
         self.content.clear_widgets()
         card = self._card("修改需求", "告诉系统你想调整哪里，重新生成更贴近你的版本")
