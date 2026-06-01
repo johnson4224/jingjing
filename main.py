@@ -3,6 +3,7 @@
 """
 
 import os
+import time
 import queue
 import sys
 import threading
@@ -19,7 +20,7 @@ Config.set("graphics", "borderless", "0")
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.text import LabelBase
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, Ellipse, Line, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -106,6 +107,12 @@ class FamilySecretApp(App):
         self.chain_error = None
         self._feedback_event = None
         self._feedback_result = None
+        self.route_nodes = []
+        self.route_points = []
+        self.route_progress = 0.0
+        self.route_event = None
+        self.route_step = 0
+        self.map_canvas = None
 
         self.bg = (1, 1, 1, 1)
         self.surface = (1, 0.92, 0.95, 1)
@@ -257,11 +264,11 @@ class FamilySecretApp(App):
                     el = EventLoop(self.router, self.state, max_steps=20)
                     results = el.run()
                     self.chain_trace = " -> ".join(self.state.agent_trace)
+                    time.sleep(5)
                     self.chain_summary = summarize(results, self.state.state)
                     self.chain_done.set()
 
                     feedback_ev = threading.Event()
-                    self._feedback_event = feedback_ev
                     self._feedback_result = None
                     feedback_ev.wait()
                     fb = self._feedback_result
@@ -341,14 +348,8 @@ class FamilySecretApp(App):
         self.content.add_widget(result)
 
     def _prepare_route(self):
-        user_data = self._collect_input()
-        self.route_nodes = build_demo_route(
-            user_data.get("city", ""),
-            user_data.get("go_out", ""),
-            user_data.get("calendar", ""),
-            user_data.get("inventory", ""),
-        )
-        self.route_points = interpolate_route(self.route_nodes, steps_per_segment=25)
+        pass
+
     def _show_feedback_input(self):
         self.content.clear_widgets()
         card = self._card("修改需求", "告诉系统你想调整哪里，重新生成更贴近你的版本")
@@ -392,6 +393,7 @@ class FamilySecretApp(App):
             el = EventLoop(self.router, self.state, max_steps=20)
             results = el.run()
             self.chain_trace = " -> ".join(self.state.agent_trace)
+            time.sleep(5)
             self.chain_summary = summarize(results, self.state.state)
             self.chain_done.set()
         except Exception as e:
