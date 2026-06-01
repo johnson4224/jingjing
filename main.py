@@ -384,7 +384,11 @@ class FamilySecretApp(App):
         content.add_widget(btn)
 
         popup = Popup(title="补充信息", title_font="CN", title_color=(0.05, 0.04, 0.03, 1), separator_color=self.accent_dark, background_color=(1, 0.82, 0.88, 1), content=content, size_hint=(0.9, 0.52), auto_dismiss=False)
-        popup.background = ""
+        popup.canvas.before.clear()
+        with popup.canvas.before:
+            Color(1, 0.82, 0.88, 1)
+            RoundedRectangle(pos=popup.pos, size=popup.size, radius=[18])
+        popup.bind(pos=lambda *_: None, size=lambda *_: None)
         popup.open()
         Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.1)
 
