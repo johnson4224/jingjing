@@ -1,3 +1,4 @@
+import time
 import requests
 from config import API_KEY, BASE_URL, LLM_OFFLINE_FALLBACK, MODEL_NAME
 
@@ -62,15 +63,35 @@ def ask_llm(system_prompt, user_prompt):
     }
 
     try:
-        response = requests.post(
-            f"{base_url}/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=45,
-        )
-        response.raise_for_status()
-        data = response.json()
-        return data["choices"][0]["message"]["content"]
+        max_retries = 3
+        delay = 2
+        last_error = None
+
+        for attempt in range(max_retries):
+            try:
+                response = requests.post(
+                    f"{base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=45,
+                )
+                # 429 速率限制 → 等待后重试
+                if response.status_code == 429:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                response.raise_for_status()
+                data = response.json()
+                return data["choices"][0]["message"]["content"]
+            except requests.exceptions.RequestException as e:
+                last_error = e
+                if attempt < max_retries - 1:
+                    time.sleep(delay)
+                    delay *= 2
+                else:
+                    raise
+
+        raise last_error or RuntimeError("Max retries exceeded")
     except (requests.exceptions.RequestException, KeyError, IndexError, ValueError) as exc:
         reason = _build_error_message(exc)
         if LLM_OFFLINE_FALLBACK:
