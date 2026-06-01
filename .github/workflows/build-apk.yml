@@ -3,29 +3,43 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch:   # 允许在 GitHub 网页上手动触发
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_CACHE_DIR: "1"
+      PYTHONUNBUFFERED: "1"
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || 'https://api.openai-proxy.org/v1' }}
+      MODEL_NAME: ${{ secrets.MODEL_NAME || 'gpt-4.1-mini' }}
+      LLM_OFFLINE_FALLBACK: "1"
 
     steps:
-      # 1. 拉取代码
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # 2. 下载中文字体（思源黑体，开源免费）
       - name: Download Chinese font
+        shell: bash
         run: |
-          wget -q "https://github.com/adobe-fonts/source-han-sans/raw/release/OTF/SimplifiedChinese/SourceHanSansSC-Regular.otf" \
-               -O font.ttf || \
-          wget -q "https://github.com/googlefonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" \
-               -O font.ttf
+          set -euo pipefail
+          wget -q "https://github.com/adobe-fonts/source-han-sans/raw/release/OTF/SimplifiedChinese/SourceHanSansSC-Regular.otf" -O font.ttf || \
+          wget -q "https://github.com/googlefonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" -O font.ttf
+          test -s font.ttf
           echo "Font size: $(wc -c < font.ttf) bytes"
 
-      # 3. 安装系统依赖（Buildozer 需要的工具链）
       - name: Install system dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             python3-pip \
@@ -51,55 +65,57 @@ jobs:
             unzip \
             openjdk-17-jdk
 
-      # 4. 安装 Python 依赖
-      - name: Install Python dependencies
-        run: |
-          pip3 install --upgrade pip
-          pip3 install buildozer cython==0.29.37
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-      # 5. 缓存 Buildozer 的 .buildozer 目录，节省下次构建时间
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip setuptools wheel
+          pip install -r requirements.txt
+          pip install buildozer cython==0.29.37
+
       - name: Cache buildozer
         uses: actions/cache@v4
         with:
           path: |
             ~/.buildozer
             .buildozer
-          key: ${{ runner.os }}-buildozer-ndk25c-${{ hashFiles('buildozer.spec') }}
+          key: ${{ runner.os }}-buildozer-ndk25c-${{ hashFiles('buildozer.spec', 'requirements.txt', 'main.py', 'config.py') }}
           restore-keys: |
+            ${{ runner.os }}-buildozer-ndk25c-
             ${{ runner.os }}-buildozer-
 
-      # 6. 注入 API Key 环境变量（来自 GitHub Secrets）
-      - name: Set environment variables
-        run: |
-          echo "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}" >> $GITHUB_ENV
-          echo "OPENAI_BASE_URL=${{ secrets.OPENAI_BASE_URL }}" >> $GITHUB_ENV
-
-      # 7. 设置 Java 17（Gradle + AndroidX 需要 Java 17+）
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # 8. 把 API Key 写进 config.py（APK 里读不到环境变量，必须硬编码）
-      - name: Inject API Key into config.py
+      - name: Prepare build files
+        shell: bash
         run: |
-          sed -i 's|API_KEY = os.environ.get("OPENAI_API_KEY", "")|API_KEY = "${{ secrets.OPENAI_API_KEY }}"|' config.py
-          sed -i 's|BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai-proxy.org/v1")|BASE_URL = "${{ secrets.OPENAI_BASE_URL }}"|' config.py
-          echo "=== config.py after injection ==="
-          cat config.py
+          set -euo pipefail
+          python -m compileall main.py config.py core agents tools memory
 
-      # 9. 打包 APK
+      - name: Warm up buildozer config
+        shell: bash
+        run: |
+          set -euo pipefail
+          buildozer android debug -v || true
+
       - name: Build APK with Buildozer
+        shell: bash
         run: |
+          set -euo pipefail
           buildozer -v android debug 2>&1 | tee build.log
-          BUILD_EXIT=$?
-          echo "Build exit code: $BUILD_EXIT"
-          ls -la bin/ 2>/dev/null || echo "bin/ directory not found"
-          ls -la *.apk 2>/dev/null || echo "No .apk in root"
-          exit $BUILD_EXIT
+          test -n "$(find bin -maxdepth 1 -name '*.apk' -print -quit)"
 
-      # 8. 上传 APK 为 Artifact（构建完成后可在 Actions 页面下载）
       - name: Upload APK
         uses: actions/upload-artifact@v4
         if: success()
@@ -108,7 +124,6 @@ jobs:
           path: bin/*.apk
           retention-days: 30
 
-      # 9. 无论成功失败，都上传日志方便排查
       - name: Upload build log
         uses: actions/upload-artifact@v4
         if: always()

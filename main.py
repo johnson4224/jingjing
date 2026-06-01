@@ -2,32 +2,46 @@
 家庭秘书 - Kivy 图形界面版
 """
 
-import sys
 import os
-import threading
 import queue
+import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from kivy.config import Config
-Config.set("graphics", "width", "400")
-Config.set("graphics", "height", "700")
+
+Config.set("graphics", "width", "430")
+Config.set("graphics", "height", "780")
+Config.set("graphics", "resizable", "1")
+Config.set("graphics", "borderless", "0")
 
 from kivy.app import App
-from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.gridlayout import GridLayout
-from kivy.uix.scrollview import ScrollView
-from kivy.uix.label import Label
-from kivy.uix.textinput import TextInput
-from kivy.uix.button import Button
-from kivy.uix.popup import Popup
 from kivy.clock import Clock
 from kivy.core.text import LabelBase
+from kivy.graphics import Color, RoundedRectangle
+from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.textinput import TextInput
 
-# 跨平台中文字体加载
+from agents.calendar_agent import CalendarAgent
+from agents.food_agent import FoodAgent
+from agents.health_agent import HealthAgent
+from agents.summarizer_agent import summarize
+from agents.transport_agent import TransportAgent
+from agents.weather_agent import WeatherAgent
+from core.ask import set_ask_func
+from core.memory import SharedMemory
+from core.router import AgentRouter, EventLoop
+
 _FONT_CANDIDATES = [
-    os.path.join(os.path.dirname(__file__), "font.ttf"),       # APK 内置
-    "C:/Windows/Fonts/msyh.ttc",                                # Windows 开发
+    os.path.join(os.path.dirname(__file__), "font.ttf"),
+    "C:/Windows/Fonts/msyh.ttc",
 ]
 _cn_font = None
 for _fp in _FONT_CANDIDATES:
@@ -47,6 +61,9 @@ class CNLabel(Label):
 class CNButton(Button):
     def __init__(self, **kwargs):
         kwargs.setdefault("font_name", "CN")
+        kwargs.setdefault("background_normal", "")
+        kwargs.setdefault("background_down", "")
+        kwargs.setdefault("border", (0, 0, 0, 0))
         super().__init__(**kwargs)
 
 
@@ -56,15 +73,23 @@ class CNTextInput(TextInput):
         super().__init__(**kwargs)
 
 
-from core.memory import SharedMemory
-from core.router import AgentRouter, EventLoop
-from core.ask import set_ask_func
-from agents.calendar_agent import CalendarAgent
-from agents.weather_agent import WeatherAgent
-from agents.food_agent import FoodAgent
-from agents.transport_agent import TransportAgent
-from agents.health_agent import HealthAgent
-from agents.summarizer_agent import summarize
+class Card(BoxLayout):
+    def __init__(self, bg=(1, 1, 1, 1), radius=22, auto_height=True, **kwargs):
+        padding = kwargs.pop("padding", dp(16))
+        spacing = kwargs.pop("spacing", dp(12))
+        super().__init__(orientation="vertical", padding=padding, spacing=spacing, **kwargs)
+        self._bg = bg
+        self._radius = radius
+        with self.canvas.before:
+            Color(*bg)
+            self._rect = RoundedRectangle(radius=[radius])
+        self.bind(pos=self._sync, size=self._sync)
+        if auto_height and self.size_hint_y is None:
+            self.bind(minimum_height=self.setter("height"))
+
+    def _sync(self, *_):
+        self._rect.pos = self.pos
+        self._rect.size = self.size
 
 
 class FamilySecretApp(App):
@@ -78,65 +103,115 @@ class FamilySecretApp(App):
         self.chain_summary = ""
         self.chain_trace = ""
         self.chain_error = None
+        self._feedback_event = None
+        self._feedback_result = None
 
-        root = BoxLayout(orientation="vertical", padding=15, spacing=8)
+        self.bg = (0.98, 0.96, 0.92, 1)
+        self.surface = (1, 0.99, 0.97, 1)
+        self.surface_2 = (0.99, 0.96, 0.88, 1)
+        self.accent = (0.96, 0.74, 0.26, 1)
+        self.accent_dark = (0.45, 0.30, 0.04, 1)
+        self.text = (0.10, 0.08, 0.05, 1)
+        self.muted = (0.36, 0.31, 0.24, 1)
+        self.input_text = (0.08, 0.07, 0.05, 1)
+        self.button_text = (0.09, 0.07, 0.03, 1)
+        self.border = (0.90, 0.86, 0.77, 1)
 
-        root.add_widget(CNLabel(
-            text="家庭秘书", size_hint_y=None, height=50,
-            font_size=26, bold=True,
-        ))
+        root = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(14))
+        with root.canvas.before:
+            Color(*self.bg)
+            self._root_rect = RoundedRectangle(pos=root.pos, size=root.size)
+        root.bind(pos=self._sync_root, size=self._sync_root)
+        self.root = root
 
-        scroll = ScrollView(size_hint=(1, 1))
-        self.content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=10)
+        header = Card(bg=self.surface, radius=24, size_hint_y=None, height=dp(94), padding=(dp(16), dp(14)), auto_height=False)
+        header.add_widget(CNLabel(text="家庭秘书", size_hint_y=None, height=dp(36), font_size=28, bold=True, color=self.text))
+        header.add_widget(CNLabel(text="为明天生成更稳妥的日程、天气、出行和饮食建议", size_hint_y=None, height=dp(22), font_size=14, color=self.muted))
+        root.add_widget(header)
+
+        scroll = ScrollView(size_hint=(1, 1), bar_width=dp(6), do_scroll_x=False, do_scroll_y=True, scroll_type=["bars", "content"], always_overscroll=False)
+        self.content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12), padding=(0, 0, 0, dp(40)))
         self.content.bind(minimum_height=self.content.setter("height"))
         scroll.add_widget(self.content)
         root.add_widget(scroll)
 
         self._build_form()
-        return root
+        return self.root
+
+    def _sync_root(self, *_):
+        self._root_rect.pos = self.root.pos
+        self._root_rect.size = self.root.size
+
+    def _card(self, title, subtitle=None):
+        box = Card(bg=self.surface, radius=24, size_hint_y=None)
+        title_box = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(46), spacing=dp(2))
+        title_box.add_widget(CNLabel(text=title, size_hint_y=None, height=dp(24), font_size=18, bold=True, color=self.text))
+        if subtitle:
+            title_box.add_widget(CNLabel(text=subtitle, size_hint_y=None, height=dp(18), font_size=12, color=self.muted))
+        box.add_widget(title_box)
+        return box
 
     def _build_form(self, feedback_text=""):
         self.content.clear_widgets()
+        hero = self._card("输入明天信息", "尽量写短句，系统会自动整理成可执行计划")
 
-        form = GridLayout(cols=2, size_hint_y=None, height=350, spacing=8)
-        form.add_widget(CNLabel(text="城市", halign="right"))
-        self.input_city = CNTextInput(multiline=False, text="合肥")
-        form.add_widget(self.input_city)
+        form = GridLayout(cols=2, size_hint_y=None, spacing=dp(10), row_default_height=dp(48), row_force_default=True)
+        form.bind(minimum_height=form.setter("height"))
 
-        form.add_widget(CNLabel(text="明天固定安排", halign="right"))
-        self.input_calendar = CNTextInput(multiline=False)
-        form.add_widget(self.input_calendar)
+        def add_row(label, widget):
+            form.add_widget(CNLabel(text=label, halign="right", valign="middle", size_hint_y=None, height=dp(48), color=self.text))
+            form.add_widget(widget)
 
-        form.add_widget(CNLabel(text="明天出门吗", halign="right"))
-        self.input_goout = CNTextInput(multiline=False)
-        form.add_widget(self.input_goout)
+        self.input_city = CNTextInput(multiline=False, text="合肥", hint_text="例如：合肥")
+        self.input_calendar = CNTextInput(multiline=False, hint_text="例如：上午开会，下午见客户")
+        self.input_goout = CNTextInput(multiline=False, hint_text="例如：要出门 / 不出门")
+        self.input_health = CNTextInput(multiline=False, hint_text="例如：控糖 / 增肌 / 早睡")
+        self.input_inventory = CNTextInput(multiline=False, hint_text="例如：鸡蛋、牛奶、番茄、鸡胸肉")
+        self.input_sleep = CNTextInput(multiline=False, hint_text="例如：23 或 23:30")
 
-        form.add_widget(CNLabel(text="健康目标", halign="right"))
-        self.input_health = CNTextInput(multiline=False)
-        form.add_widget(self.input_health)
+        for field in (self.input_city, self.input_calendar, self.input_goout, self.input_health, self.input_inventory, self.input_sleep):
+            field.size_hint_y = None
+            field.height = dp(42)
+            field.background_normal = ""
+            field.background_active = ""
+            field.background_color = self.surface_2
+            field.foreground_color = self.input_text
+            field.cursor_color = self.accent_dark
+            field.padding = (dp(12), dp(12))
+            field.multiline = False
+            field.foreground_hint_text_color = (0.52, 0.47, 0.38, 1)
+            field.write_tab = False
 
-        form.add_widget(CNLabel(text="冰箱食材", halign="right"))
-        self.input_inventory = CNTextInput(multiline=False)
-        form.add_widget(self.input_inventory)
-
-        form.add_widget(CNLabel(text="今晚几点睡", halign="right"))
-        self.input_sleep = CNTextInput(multiline=False)
-        form.add_widget(self.input_sleep)
-
-        self.content.add_widget(form)
+        add_row("城市", self.input_city)
+        add_row("固定安排", self.input_calendar)
+        add_row("是否出门", self.input_goout)
+        add_row("健康目标", self.input_health)
+        add_row("冰箱食材", self.input_inventory)
+        add_row("睡觉时间", self.input_sleep)
+        hero.add_widget(form)
 
         if feedback_text:
-            self.content.add_widget(CNLabel(
-                text=f"上一轮反馈：{feedback_text}",
-                size_hint_y=None, height=30, color=(1, 0.6, 0, 1),
-            ))
+            hero.add_widget(CNLabel(text=f"上一轮反馈：{feedback_text}", size_hint_y=None, height=dp(22), color=self.accent_dark, font_size=12))
 
-        btn = CNButton(
-            text="开始规划", size_hint_y=None, height=50,
-            background_color=(0.2, 0.6, 1, 1),
-        )
-        btn.bind(on_press=self._start_chain)
-        self.content.add_widget(btn)
+        actions = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
+        primary = CNButton(text="开始规划", background_color=self.accent, color=self.button_text, bold=True)
+        primary.bind(on_press=self._start_chain)
+        actions.add_widget(primary)
+
+        secondary = CNButton(text="恢复示例", background_color=(0.92, 0.88, 0.78, 1), color=self.text)
+        secondary.bind(on_press=self._load_demo)
+        actions.add_widget(secondary)
+
+        hero.add_widget(actions)
+        self.content.add_widget(hero)
+
+    def _load_demo(self, *_):
+        self.input_city.text = "合肥"
+        self.input_calendar.text = "上午开会，下午在家处理文档"
+        self.input_goout.text = "需要出门"
+        self.input_health.text = "早点睡，少油少糖"
+        self.input_inventory.text = "鸡蛋、番茄、牛奶、鸡胸肉、青菜"
+        self.input_sleep.text = "23:00"
 
     def _collect_input(self):
         st = self.input_sleep.text.strip()
@@ -155,24 +230,23 @@ class FamilySecretApp(App):
         self.question_queue.put(question)
         return self.answer_queue.get()
 
+    def _set_status(self, title, detail=""):
+        self.content.clear_widgets()
+        card = self._card(title, detail if detail else None)
+        card.add_widget(CNLabel(text="正在生成计划，请稍候…", size_hint_y=None, height=dp(24), color=self.muted))
+        self.content.add_widget(card)
+
     def _start_chain(self, _btn=None):
         user_data = self._collect_input()
         self.state = SharedMemory(user_data)
         self.router = AgentRouter()
-        self.router.register_many([
-            CalendarAgent(), WeatherAgent(), TransportAgent(),
-            FoodAgent(), HealthAgent(),
-        ])
-
-        self.content.clear_widgets()
-        self.content.add_widget(CNLabel(
-            text="正在规划中...", size_hint_y=None, height=50, font_size=18,
-        ))
+        self.router.register_many([CalendarAgent(), WeatherAgent(), TransportAgent(), FoodAgent(), HealthAgent()])
 
         self.question_queue = queue.Queue()
         self.answer_queue = queue.Queue()
         self.chain_done.clear()
         self.chain_error = None
+        self._set_status("正在规划中", "系统会依次整理日程、天气、出行、饮食和健康建议")
 
         set_ask_func(self._gui_ask)
 
@@ -181,10 +255,8 @@ class FamilySecretApp(App):
                 while True:
                     el = EventLoop(self.router, self.state, max_steps=20)
                     results = el.run()
-                    trace = " -> ".join(self.state.agent_trace)
-                    summary = summarize(results, self.state.state)
-                    self.chain_summary = summary
-                    self.chain_trace = trace
+                    self.chain_trace = " -> ".join(self.state.agent_trace)
+                    self.chain_summary = summarize(results, self.state.state)
                     self.chain_done.set()
 
                     feedback_ev = threading.Event()
@@ -202,8 +274,7 @@ class FamilySecretApp(App):
                 self.chain_error = e
                 self.chain_done.set()
 
-        t = threading.Thread(target=_run, daemon=True)
-        t.start()
+        threading.Thread(target=_run, daemon=True).start()
         Clock.schedule_interval(self._check_progress, 0.2)
 
     def _check_progress(self, _dt):
@@ -221,117 +292,95 @@ class FamilySecretApp(App):
                 self._show_result()
 
     def _show_question_dialog(self, question):
-        content = BoxLayout(orientation="vertical", spacing=10, padding=10)
-        content.add_widget(CNLabel(
-            text=question, size_hint_y=None, height=50,
-            text_size=(300, None), halign="left",
-        ))
-        ti = CNTextInput(multiline=False, size_hint_y=None, height=40)
+        content = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(16))
+        content.add_widget(CNLabel(text=question, size_hint_y=None, height=dp(82), text_size=(dp(320), None), halign="left", valign="middle", color=(0.06, 0.05, 0.04, 1), font_size=15))
+        ti = CNTextInput(multiline=False, size_hint_y=None, height=dp(46))
+        ti.background_normal = ""
+        ti.background_active = ""
+        ti.background_color = (1, 0.97, 0.86, 1)
+        ti.foreground_color = (0.05, 0.04, 0.03, 1)
+        ti.cursor_color = self.accent_dark
+        ti.foreground_hint_text_color = (0.45, 0.38, 0.28, 1)
+        ti.padding = (dp(12), dp(13))
         content.add_widget(ti)
 
         def on_answer(_btn):
             self.answer_queue.put(ti.text.strip())
             popup.dismiss()
 
-        btn = CNButton(
-            text="确定", size_hint_y=None, height=40,
-            background_color=(0.2, 0.6, 1, 1),
-        )
+        btn = CNButton(text="确认", size_hint_y=None, height=dp(44), background_color=self.accent, color=self.button_text, bold=True)
         btn.bind(on_press=on_answer)
         content.add_widget(btn)
 
-        popup = Popup(
-            title="追问", title_font="CN",
-            content=content, size_hint=(0.85, 0.4), auto_dismiss=False,
-        )
+        popup = Popup(title="补充信息", title_font="CN", title_color=(0.05, 0.04, 0.03, 1), separator_color=self.accent_dark, background_color=(1, 0.97, 0.90, 1), content=content, size_hint=(0.9, 0.52), auto_dismiss=False)
         popup.open()
+        Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.1)
 
     def _show_result(self):
         self.content.clear_widgets()
+        result = self._card("规划结果", "你可以先看摘要，再决定是否重新规划")
+        result.add_widget(CNLabel(text=f"执行路径：{self.chain_trace}", color=self.accent_dark, font_size=12, size_hint_y=None, height=dp(22), halign="left", valign="middle"))
 
-        self.content.add_widget(CNLabel(
-            text=f"执行路径: {self.chain_trace}",
-            size_hint_y=None, height=30,
-            color=(0.4, 0.8, 1, 1), font_size=14,
-        ))
-
-        sv = ScrollView(size_hint_y=None, height=350)
-        summary_label = CNLabel(
-            text=self.chain_summary,
-            size_hint_y=None,
-            text_size=(360, None),
-            halign="left", valign="top",
-            font_size=15,
-        )
-        summary_label.bind(
-            texture_size=lambda obj, val: setattr(obj, "height", val[1])
-        )
+        sv = ScrollView(size_hint_y=None, height=dp(360), do_scroll_x=False)
+        summary_label = CNLabel(text=self.chain_summary, size_hint_y=None, text_size=(dp(358), None), halign="left", valign="top", font_size=15, color=self.text)
+        summary_label.bind(texture_size=lambda obj, val: setattr(obj, "height", val[1]))
         sv.add_widget(summary_label)
-        self.content.add_widget(sv)
+        result.add_widget(sv)
 
-        box = BoxLayout(size_hint_y=None, height=50, spacing=10)
-        fb_btn = CNButton(
-            text="不满意，要修改", background_color=(1, 0.5, 0, 1),
-        )
+        action_row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
+        fb_btn = CNButton(text="不满意，重新规划", background_color=(0.92, 0.88, 0.78, 1), color=self.text)
         fb_btn.bind(on_press=lambda x: self._show_feedback_input())
-        box.add_widget(fb_btn)
-        ok_btn = CNButton(
-            text="满意，结束", background_color=(0.2, 0.8, 0.2, 1),
-        )
+        action_row.add_widget(fb_btn)
+        ok_btn = CNButton(text="满意，结束", background_color=self.accent, color=self.button_text, bold=True)
         ok_btn.bind(on_press=lambda x: App.get_running_app().stop())
-        box.add_widget(ok_btn)
-        self.content.add_widget(box)
+        action_row.add_widget(ok_btn)
+        result.add_widget(action_row)
+        self.content.add_widget(result)
 
     def _show_feedback_input(self):
         self.content.clear_widgets()
-        self.content.add_widget(CNLabel(
-            text="想改什么？", size_hint_y=None, height=30, font_size=16,
-        ))
-        ti = CNTextInput(multiline=True, size_hint_y=None, height=120)
-        self.content.add_widget(ti)
+        card = self._card("修改需求", "告诉系统你想调整哪里，重新生成更贴近你的版本")
+        ti = CNTextInput(multiline=True, size_hint_y=None, height=dp(120))
+        ti.background_normal = ""
+        ti.background_active = ""
+        ti.background_color = self.surface_2
+        ti.foreground_color = self.input_text
+        ti.cursor_color = self.accent_dark
+        ti.foreground_hint_text_color = (0.52, 0.47, 0.38, 1)
+        ti.padding = (dp(12), dp(12))
+        card.add_widget(ti)
 
         def on_submit(_btn):
             fb = ti.text.strip()
             if fb:
                 self._feedback_result = fb
-                self._feedback_event.set()
+                if self._feedback_event:
+                    self._feedback_event.set()
                 Clock.schedule_once(lambda dt: self._show_rerun_status())
             else:
-                self.content.add_widget(CNLabel(
-                    text="请输入要修改的内容", size_hint_y=None, height=30,
-                    color=(1, 0, 0, 1),
-                ))
+                card.add_widget(CNLabel(text="请输入要修改的内容", size_hint_y=None, height=dp(22), color=(0.84, 0.19, 0.15, 1)))
 
-        btn = CNButton(
-            text="重新规划", size_hint_y=None, height=45,
-            background_color=(0.2, 0.6, 1, 1),
-        )
+        btn = CNButton(text="重新规划", size_hint_y=None, height=dp(44), background_color=self.accent, color=self.button_text, bold=True)
         btn.bind(on_press=on_submit)
-        self.content.add_widget(btn)
+        card.add_widget(btn)
+        self.content.add_widget(card)
 
     def _show_rerun_status(self):
-        self.content.clear_widgets()
-        self.content.add_widget(CNLabel(
-            text="正在重新规划...", size_hint_y=None, height=50, font_size=18,
-        ))
-
         self.question_queue = queue.Queue()
         self.answer_queue = queue.Queue()
         self.chain_done.clear()
         self.chain_error = None
+        self._set_status("正在重新规划", "正在根据你的反馈重算最合适的方案")
 
-        t = threading.Thread(target=self._rerun, daemon=True)
-        t.start()
+        threading.Thread(target=self._rerun, daemon=True).start()
         Clock.schedule_interval(self._check_progress, 0.2)
 
     def _rerun(self):
         try:
             el = EventLoop(self.router, self.state, max_steps=20)
             results = el.run()
-            trace = " -> ".join(self.state.agent_trace)
-            summary = summarize(results, self.state.state)
-            self.chain_summary = summary
-            self.chain_trace = trace
+            self.chain_trace = " -> ".join(self.state.agent_trace)
+            self.chain_summary = summarize(results, self.state.state)
             self.chain_done.set()
         except Exception as e:
             self.chain_error = e
@@ -339,13 +388,11 @@ class FamilySecretApp(App):
 
     def _show_error(self, msg):
         self.content.clear_widgets()
-        self.content.add_widget(CNLabel(
-            text=f"出错了：{msg}", size_hint_y=None, height=50,
-            color=(1, 0, 0, 1),
-        ))
-        btn = CNButton(text="返回重试", size_hint_y=None, height=50)
-        btn.bind(on_press=lambda x: self._build_form())
-        self.content.add_widget(btn)
+        card = self._card("出错了", msg)
+        retry = CNButton(text="返回重试", size_hint_y=None, height=dp(46), background_color=self.accent, color=self.button_text, bold=True)
+        retry.bind(on_press=lambda x: self._build_form())
+        card.add_widget(retry)
+        self.content.add_widget(card)
 
 
 if __name__ == "__main__":
