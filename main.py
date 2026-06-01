@@ -315,18 +315,9 @@ class FamilySecretApp(App):
 
         popup = Popup(title="补充信息", title_font="CN", title_color=(0.05, 0.04, 0.03, 1), separator_color=self.accent_dark, content=content, size_hint=(0.9, 0.52), auto_dismiss=False)
         popup.background = ""
-        popup.canvas.before.clear()
-        with popup.canvas.before:
-            Color(1, 0.82, 0.88, 1)
-            self._popup_rect = RoundedRectangle(pos=popup.pos, size=popup.size, radius=[18])
-        popup.bind(pos=self._sync_popup_rect, size=self._sync_popup_rect)
+        popup.background_color = (1, 0.82, 0.88, 1)
         popup.open()
         Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.1)
-
-    def _sync_popup_rect(self, instance, value):
-        if hasattr(self, '_popup_rect'):
-            self._popup_rect.pos = instance.pos
-            self._popup_rect.size = instance.size
 
     def _show_result(self):
         self.content.clear_widgets()
