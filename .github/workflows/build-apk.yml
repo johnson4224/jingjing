@@ -106,13 +106,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          buildozer android debug -v || true
+          buildozer android debug || true
 
       - name: Build APK with Buildozer
         shell: bash
         run: |
           set -euo pipefail
-          buildozer -v android debug 2>&1 | tee build.log
+          buildozer android debug 2>&1 | tee build.log
           test -n "$(find bin -maxdepth 1 -name '*.apk' -print -quit)"
 
       - name: Upload APK
