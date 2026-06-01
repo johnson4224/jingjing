@@ -16,7 +16,6 @@ jobs:
 
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
-      PIP_NO_CACHE_DIR: "1"
       PYTHONUNBUFFERED: "1"
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || 'https://api.openai-proxy.org/v1' }}
