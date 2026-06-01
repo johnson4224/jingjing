@@ -294,7 +294,7 @@ class FamilySecretApp(App):
 
     def _show_question_dialog(self, question):
         content = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(16))
-        content.add_widget(CNLabel(text=question, size_hint_y=None, height=dp(82), text_size=(dp(320), None), halign="left", valign="middle", color=(1, 1, 1, 1), font_size=15))
+        content.add_widget(CNLabel(text=question, size_hint_y=None, height=dp(82), text_size=(dp(320), None), halign="left", valign="middle", color=(0.4, 0.25, 0.1, 1), font_size=15))
         ti = CNTextInput(multiline=False, size_hint_y=None, height=dp(46))
         ti.background_normal = ""
         ti.background_active = ""
