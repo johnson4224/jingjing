@@ -39,18 +39,34 @@ class CalendarAgent(Agent):
 
     def clarify(self, state: SharedMemory):
         calendar = state.get("calendar", "")
+        go_out = state.get("go_out", "")
+        sleep_time = state.get("sleep_time", "")
 
-        # 1. 如果提到了运动/活动但没给时间
-        for activity in ["跑步", "打球", "羽毛球", "篮球", "足球", "健身", "游泳", "运动"]:
-            if activity in calendar and not state.has("activity_time"):
-                act_time = ask(f"\n[{self.name}] 你提到会{activity}，打算安排在几点？ ").strip()
-                state.set("activity_time", act_time)
-                break
+        if any(kw in calendar for kw in ["跑步", "打球", "羽毛球", "篮球", "足球", "健身", "游泳", "运动"]):
+            if not state.has("activity_time"):
+                act_time = ask(f"\n[{self.name}] 你提到会运动，打算安排在几点？ ").strip()
+                if act_time:
+                    state.set("activity_time", act_time)
 
-        # 2. 如果没提到起床时间
-        if not any(kw in calendar for kw in ["起床", "几点起", "点起", "醒"]):
+        if not state.has("wake_time") and not any(kw in calendar for kw in ["起床", "几点起", "点起", "醒"]):
             wake = ask(f"[{self.name}] 你明天打算几点起床？ ").strip()
-            state.set("wake_time", wake)
+            if wake:
+                state.set("wake_time", wake)
+
+        if not state.has("fixed_location") and any(kw in calendar for kw in ["开会", "上班", "见客户", "见面", "上课", "去医院", "通勤"]):
+            location = ask(f"[{self.name}] 明天最重要的固定地点是什么？（例如公司/学校/医院/客户现场） ").strip()
+            if location:
+                state.set("fixed_location", location)
+
+        if not state.has("commute_mode") and ("出门" in go_out or any(kw in calendar for kw in ["开会", "上班", "见客户", "上课", "通勤"])):
+            commute = ask(f"[{self.name}] 你更可能怎么去？（步行/公交/地铁/打车/骑车） ").strip()
+            if commute:
+                state.set("commute_mode", commute)
+
+        if sleep_time and not state.has("leave_home_buffer"):
+            buffer_time = ask(f"[{self.name}] 你希望出门前预留多久缓冲？（比如 20 分钟） ").strip()
+            if buffer_time:
+                state.set("leave_home_buffer", buffer_time)
 
     def execute(self, state: SharedMemory) -> AgentResult:
         system_prompt = """
@@ -70,6 +86,12 @@ class CalendarAgent(Agent):
             extra += f"\n运动时间：{state.get('activity_time')}"
         if state.has("wake_time"):
             extra += f"\n起床时间：{state.get('wake_time')}"
+        if state.has("fixed_location"):
+            extra += f"\n固定地点：{state.get('fixed_location')}"
+        if state.has("commute_mode"):
+            extra += f"\n出行方式：{state.get('commute_mode')}"
+        if state.has("leave_home_buffer"):
+            extra += f"\n出门缓冲：{state.get('leave_home_buffer')}"
         if state.has("user_feedback"):
             extra += f"\n用户反馈（请根据此反馈调整方案）：{state.get('user_feedback')}"
 
@@ -83,6 +105,7 @@ class CalendarAgent(Agent):
 请输出：
 1. 明天时间安排
 2. 是否需要调整作息
+3. 是否需要提前出门
 """
 
         analysis = ask_llm(system_prompt, user_prompt)

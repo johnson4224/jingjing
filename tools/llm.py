@@ -3,6 +3,13 @@ import requests
 from config import API_KEY, BASE_URL, LLM_OFFLINE_FALLBACK, MODEL_NAME
 
 
+_SESSION = requests.Session()
+_SESSION.headers.update({
+    "Content-Type": "application/json",
+    "User-Agent": "jtt-family-secretary/1.0",
+})
+
+
 class LLMError(RuntimeError):
     """Raised when the configured chat-completions API cannot return a usable response."""
 
@@ -41,6 +48,8 @@ def _offline_fallback(system_prompt: str, user_prompt: str, reason: str) -> str:
 
 
 def ask_llm(system_prompt, user_prompt):
+    global _SESSION
+
     if not API_KEY:
         reason = "未配置 OPENAI_API_KEY。请在本地 .env 或 GitHub Actions Secrets 中配置。"
         if LLM_OFFLINE_FALLBACK:
@@ -48,11 +57,6 @@ def ask_llm(system_prompt, user_prompt):
         raise LLMError(reason)
 
     base_url = BASE_URL.rstrip("/")
-    headers = {
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-    }
-
     payload = {
         "model": MODEL_NAME,
         "messages": [
@@ -62,38 +66,59 @@ def ask_llm(system_prompt, user_prompt):
         "temperature": 0.7,
     }
 
-    try:
-        max_retries = 3
-        delay = 2
-        last_error = None
+    max_retries = 4
+    delay = 1.5
+    last_error = None
 
-        for attempt in range(max_retries):
-            try:
-                response = requests.post(
-                    f"{base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                    timeout=45,
-                )
-                # 429 速率限制 → 等待后重试
-                if response.status_code == 429:
-                    time.sleep(delay)
-                    delay *= 2
-                    continue
-                response.raise_for_status()
-                data = response.json()
-                return data["choices"][0]["message"]["content"]
-            except requests.exceptions.RequestException as e:
-                last_error = e
+    for attempt in range(max_retries):
+        try:
+            response = _SESSION.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {API_KEY}"},
+                json=payload,
+                timeout=(10, 60),
+            )
+
+            if response.status_code == 429:
+                last_error = requests.exceptions.HTTPError(response=response)
                 if attempt < max_retries - 1:
                     time.sleep(delay)
                     delay *= 2
-                else:
-                    raise
+                    continue
+                break
 
-        raise last_error or RuntimeError("Max retries exceeded")
-    except (requests.exceptions.RequestException, KeyError, IndexError, ValueError) as exc:
-        reason = _build_error_message(exc)
-        if LLM_OFFLINE_FALLBACK:
-            return _offline_fallback(system_prompt, user_prompt, reason)
-        raise LLMError(reason) from exc
+            response.raise_for_status()
+            data = response.json()
+            content = data["choices"][0]["message"]["content"]
+            if not content:
+                raise ValueError("Empty LLM response content")
+            return content
+
+        except requests.exceptions.Timeout as exc:
+            last_error = exc
+        except requests.exceptions.ConnectionError as exc:
+            last_error = exc
+            try:
+                _SESSION.close()
+            finally:
+                _SESSION = requests.Session()
+                _SESSION.headers.update({
+                    "Content-Type": "application/json",
+                    "User-Agent": "jtt-family-secretary/1.0",
+                })
+        except requests.exceptions.RequestException as exc:
+            last_error = exc
+        except (KeyError, IndexError, ValueError) as exc:
+            last_error = exc
+            break
+
+        if attempt < max_retries - 1:
+            time.sleep(delay)
+            delay *= 2
+            continue
+        break
+
+    reason = _build_error_message(last_error or RuntimeError("Max retries exceeded"))
+    if LLM_OFFLINE_FALLBACK:
+        return _offline_fallback(system_prompt, user_prompt, reason)
+    raise LLMError(reason) from last_error

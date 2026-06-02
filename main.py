@@ -1,21 +1,14 @@
-"""
-家庭秘书 - Kivy 图形界面版
-"""
-
-import os
-import time
-import queue
-import sys
-import threading
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
 from kivy.config import Config
 
 Config.set("graphics", "width", "430")
 Config.set("graphics", "height", "780")
 Config.set("graphics", "resizable", "1")
 Config.set("graphics", "borderless", "0")
+
+import math
+import os
+import queue
+import threading
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -39,6 +32,7 @@ from agents.weather_agent import WeatherAgent
 from core.ask import set_ask_func
 from core.memory import SharedMemory
 from core.router import AgentRouter, EventLoop
+from map_layers import build_demo_route, fit_to_bounds, interpolate_route, route_bounds, _time_label
 
 _FONT_CANDIDATES = [
     os.path.join(os.path.dirname(__file__), "font.ttf"),
@@ -79,8 +73,6 @@ class Card(BoxLayout):
         padding = kwargs.pop("padding", dp(16))
         spacing = kwargs.pop("spacing", dp(12))
         super().__init__(orientation="vertical", padding=padding, spacing=spacing, **kwargs)
-        self._bg = bg
-        self._radius = radius
         with self.canvas.before:
             Color(*bg)
             self._rect = RoundedRectangle(radius=[radius])
@@ -92,6 +84,124 @@ class Card(BoxLayout):
         self._rect.pos = self.pos
         self._rect.size = self.size
 
+
+class RouteCanvas(Card):
+    def __init__(self, **kwargs):
+        kwargs.pop("size_hint_y", None)
+        kwargs.pop("height", None)
+        super().__init__(bg=(0.98, 0.98, 0.97, 1), radius=18, size_hint_y=None, height=dp(360), auto_height=False, **kwargs)
+        self.nodes = []
+        self.points = []
+        self.progress = 0.0
+        self._clock = None
+        self.bind(pos=self._redraw, size=self._redraw)
+
+    def set_route(self, nodes, points):
+        self.nodes = nodes
+        self.points = points
+        self.progress = 0.0
+        self._redraw()
+        self._start_animation()
+
+    def _start_animation(self):
+        if self._clock is not None:
+            Clock.unschedule(self._clock)
+
+        self._step = 0
+        total = max(1, len(self.points) - 1)
+        self._hold_frames = 90  # 大约 1.5 秒停顿，避免循环太快
+
+        def _tick(_dt):
+            if self._step >= total + self._hold_frames:
+                self._step = 0
+            else:
+                self._step += 1
+
+            self.progress = min(1.0, self._step / float(total))
+            self._redraw()
+            return True
+
+        self._clock = _tick
+        Clock.schedule_interval(_tick, 0.03)
+
+    def _offset_points(self, coords):
+        if len(coords) < 2:
+            return coords
+        out = [coords[0]]
+        used = set()
+        for i in range(1, len(coords) - 1):
+            prev_pt = coords[i - 1]
+            curr_pt = coords[i]
+            next_pt = coords[i + 1]
+            dx1 = curr_pt[0] - prev_pt[0]
+            dy1 = curr_pt[1] - prev_pt[1]
+            dx2 = next_pt[0] - curr_pt[0]
+            dy2 = next_pt[1] - curr_pt[1]
+            key = (round(curr_pt[0], 2), round(curr_pt[1], 2))
+            if key in used:
+                off = 8 + (len(used) % 3) * 6
+                sign = 1 if len(used) % 2 == 0 else -1
+                curr_pt = (curr_pt[0] + sign * off, curr_pt[1] + sign * off * 0.45)
+            used.add(key)
+            out.append(curr_pt)
+        out.append(coords[-1])
+        return out
+
+    def _redraw(self, *_):
+        self.canvas.before.clear()
+        self.canvas.after.clear()
+        with self.canvas.before:
+            Color(0.98, 0.98, 0.97, 1)
+            RoundedRectangle(pos=self.pos, size=self.size, radius=[18])
+            Color(0.90, 0.89, 0.84, 1)
+            Line(rectangle=(self.x + dp(10), self.y + dp(10), self.width - dp(20), self.height - dp(20)), width=1.0)
+
+        if len(self.nodes) < 2:
+            return
+
+        bounds = route_bounds(self.nodes)
+        coords = [fit_to_bounds(n.lat, n.lng, bounds, self.width - dp(28), self.height - dp(28), pad=dp(18)) for n in self.nodes]
+        coords = self._offset_points(coords)
+        base_x = self.x + dp(14)
+        base_y = self.y + dp(14)
+
+        with self.canvas.after:
+            Color(0.46, 0.52, 0.58, 1)
+            for idx in range(len(coords) - 1):
+                a = coords[idx]
+                b = coords[idx + 1]
+                Line(points=[base_x + a[0], base_y + a[1], base_x + b[0], base_y + b[1]], width=2.0)
+
+            for idx, node in enumerate(self.nodes):
+                px, py = coords[min(idx, len(coords) - 1)]
+                Color(0.26, 0.28, 0.30, 1)
+                Ellipse(pos=(base_x + px - dp(4), base_y + py - dp(4)), size=(dp(8), dp(8)))
+                lbl = f"{_time_label(node.minutes)} {node.name}"
+                self._draw_text(base_x + px + dp(8), base_y + py + dp(8), lbl)
+
+            active_index = max(1, int(round(self.progress * (len(coords) - 1))))
+            active_index = min(active_index, len(coords) - 1)
+            active = coords[active_index]
+            Color(0.96, 0.74, 0.26, 1)
+            Ellipse(pos=(base_x + active[0] - dp(8), base_y + active[1] - dp(8)), size=(dp(16), dp(16)))
+
+    def _draw_text(self, x, y, text):
+        from kivy.core.text import Label as CoreLabel
+        from kivy.graphics import Rectangle as KRectangle
+
+        lbl = CoreLabel(text=text, font_size=11)
+        lbl.options["font_name"] = "CN"
+        lbl.options["color"] = (0.25, 0.19, 0.10, 1)
+        lbl.refresh()
+        texture = lbl.texture
+        if texture is None:
+            return
+
+        with self.canvas.after:
+            Color(1, 1, 1, 0.88)
+            RoundedRectangle(pos=(x, y), size=(texture.width + dp(8), texture.height + dp(4)), radius=[6])
+            Color(1, 1, 1, 1)
+            KRectangle(texture=texture, pos=(x + dp(4), y + dp(2)), size=texture.size)
 
 
 class FamilySecretApp(App):
@@ -109,11 +219,7 @@ class FamilySecretApp(App):
         self._feedback_result = None
         self.route_nodes = []
         self.route_points = []
-        self.route_progress = 0.0
-        self.route_event = None
-        self.route_step = 0
-        self.map_canvas = None
-
+        self.route_canvas = None
         self.bg = (1, 1, 1, 1)
         self.surface = (1, 0.92, 0.95, 1)
         self.surface_2 = (1, 0.90, 0.94, 1)
@@ -123,7 +229,6 @@ class FamilySecretApp(App):
         self.muted = (0.36, 0.31, 0.24, 1)
         self.input_text = (0.08, 0.07, 0.05, 1)
         self.button_text = (0.09, 0.07, 0.03, 1)
-        self.border = (0.90, 0.86, 0.77, 1)
 
         root = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(14))
         with root.canvas.before:
@@ -264,11 +369,11 @@ class FamilySecretApp(App):
                     el = EventLoop(self.router, self.state, max_steps=20)
                     results = el.run()
                     self.chain_trace = " -> ".join(self.state.agent_trace)
-                    time.sleep(5)
                     self.chain_summary = summarize(results, self.state.state)
                     self.chain_done.set()
 
                     feedback_ev = threading.Event()
+                    self._feedback_event = feedback_ev
                     self._feedback_result = None
                     feedback_ev.wait()
                     fb = self._feedback_result
@@ -328,8 +433,19 @@ class FamilySecretApp(App):
 
     def _show_result(self):
         self.content.clear_widgets()
-        result = self._card("规划结果", "你可以先看摘要，再决定是否重新规划")
+        result = self._card("流程结束", "这是最终总结和动态轨迹")
         result.add_widget(CNLabel(text=f"执行路径：{self.chain_trace}", color=self.accent_dark, font_size=12, size_hint_y=None, height=dp(22), halign="left", valign="middle"))
+
+        route_nodes = build_demo_route(
+            self.state.get("city", ""),
+            self.state.get("go_out", ""),
+            self.state.get("calendar", ""),
+            self.state.get("inventory", ""),
+        )
+        route_points = interpolate_route(route_nodes, steps_per_segment=25)
+        self.route_canvas = RouteCanvas()
+        self.route_canvas.set_route(route_nodes, route_points)
+        result.add_widget(self.route_canvas)
 
         summary_scroll = ScrollView(size_hint_y=None, height=dp(150), do_scroll_x=False)
         summary_label = CNLabel(text=self.chain_summary, size_hint_y=None, text_size=(dp(358), None), halign="left", valign="top", font_size=15, color=self.text)
@@ -346,9 +462,6 @@ class FamilySecretApp(App):
         action_row.add_widget(ok_btn)
         result.add_widget(action_row)
         self.content.add_widget(result)
-
-    def _prepare_route(self):
-        pass
 
     def _show_feedback_input(self):
         self.content.clear_widgets()
@@ -393,7 +506,6 @@ class FamilySecretApp(App):
             el = EventLoop(self.router, self.state, max_steps=20)
             results = el.run()
             self.chain_trace = " -> ".join(self.state.agent_trace)
-            time.sleep(5)
             self.chain_summary = summarize(results, self.state.state)
             self.chain_done.set()
         except Exception as e:
