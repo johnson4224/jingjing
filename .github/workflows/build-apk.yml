@@ -96,11 +96,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Prepare build files
+      # 把 Secret 写进 config.py（APK 读不到环境变量，必须硬编码）
+      - name: Inject API Key into config.py
         shell: bash
         run: |
           set -euo pipefail
-          python -m compileall main.py config.py core agents tools memory
+          sed -i 's|API_KEY = os.environ.get("OPENAI_API_KEY", "")|API_KEY = "${{ secrets.OPENAI_API_KEY }}"|' config.py
+          sed -i 's|BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")|BASE_URL = "${{ secrets.OPENAI_BASE_URL }}"|' config.py
+          echo "=== config.py 注入后 ==="
+          head -30 config.py
 
       - name: Warm up buildozer config
         shell: bash
